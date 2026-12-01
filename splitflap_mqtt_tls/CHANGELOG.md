@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2
+
+- Discover the installed Mosquitto broker slug through `/addons` instead of assuming
+  `core_mosquitto`, so add-ons installed from other repositories are found.
+- Stop treating a missing `installed` flag in `/addons/<slug>/info` as "not installed".
+- Log Supervisor error bodies to make API failures diagnosable.
+
 ## 1.0.1
 
 - Fix "Supervisor token is not available": `run.sh` now starts through `with-contenv` so

@@ -22,7 +22,7 @@ SUPERVISOR_URL = "http://supervisor"
 S6_CONTAINER_ENV = Path("/run/s6/container_environment")
 SSL_CERT_PATH = Path("/ssl/splitflap-mqtt.crt")
 SSL_KEY_PATH = Path("/ssl/splitflap-mqtt.key")
-MOSQUITTO_ADDON = "core_mosquitto"
+MOSQUITTO_SLUG = "core_mosquitto"
 LISTEN_PORT = 8099
 
 app = Flask(__name__)
@@ -336,10 +336,13 @@ def supervisor_request(method: str, path: str, payload: dict[str, Any] | None = 
         message = ""
         if data:
             message = str(data.get("message") or "")
-        logger.info("Supervisor error status=%s path=%s message=%s", resp.status_code, path, message)
-        if resp.status_code == 404 or "does not exist" in message.lower() or "not installed" in message.lower():
-            if "core_mosquitto" in path:
-                raise ProvisionError("Mosquitto add-on is not installed.")
+        logger.info(
+            "Supervisor error status=%s path=%s message=%s body=%s",
+            resp.status_code,
+            path,
+            message,
+            resp.text[:300],
+        )
         raise ProvisionError(f"Supervisor request failed: {message or f'HTTP {resp.status_code}'}.")
 
     if data is None:
@@ -347,24 +350,61 @@ def supervisor_request(method: str, path: str, payload: dict[str, Any] | None = 
     if data.get("result") == "error":
         message = str(data.get("message") or "unknown error")
         logger.info("Supervisor API error path=%s message=%s", path, message)
-        if "does not exist" in message.lower() or "not installed" in message.lower():
-            raise ProvisionError("Mosquitto add-on is not installed.")
         raise ProvisionError(f"Supervisor request failed: {message}")
     return data
 
 
+def installed_addons() -> list[dict[str, Any]]:
+    """Return the installed add-ons as reported by the Supervisor."""
+    data = supervisor_request("GET", "/addons")
+    body = data.get("data")
+    if not isinstance(body, dict):
+        return []
+    addons = body.get("addons")
+    if not isinstance(addons, list):
+        return []
+    return [addon for addon in addons if isinstance(addon, dict) and addon.get("installed")]
+
+
+def find_mosquitto_slug() -> str:
+    """Return the slug of the installed Mosquitto broker add-on.
+
+    The slug depends on the repository the add-on came from
+    (core_mosquitto for the official store, a hashed prefix for custom
+    repositories), so it is discovered instead of assumed.
+    """
+    addons = installed_addons()
+    for addon in addons:
+        if addon.get("slug") == MOSQUITTO_SLUG:
+            return MOSQUITTO_SLUG
+    for addon in addons:
+        haystack = f"{addon.get('slug', '')} {addon.get('name', '')}".lower()
+        if "mosquitto" in haystack:
+            slug = str(addon.get("slug") or "")
+            if slug:
+                logger.info("Using Mosquitto add-on slug=%s", slug)
+                return slug
+    raise ProvisionError(
+        "Mosquitto broker add-on is not installed. Install it from the add-on store, start it, then try again."
+    )
+
+
 def ensure_mosquitto_available() -> dict[str, Any]:
-    data = supervisor_request("GET", f"/addons/{MOSQUITTO_ADDON}/info")
-    addon = data.get("data", {})
+    slug = find_mosquitto_slug()
+    try:
+        data = supervisor_request("GET", f"/addons/{slug}/info")
+    except ProvisionError as exc:
+        raise ProvisionError(f"Supervisor could not read the Mosquitto add-on info ({slug}): {exc}") from exc
+    addon = data.get("data")
     if not isinstance(addon, dict):
-        raise ProvisionError("Mosquitto add-on is not installed.")
-    if not addon.get("installed"):
-        raise ProvisionError("Mosquitto add-on is not installed.")
+        raise ProvisionError(f"Supervisor returned no info for the Mosquitto add-on ({slug}).")
+    addon.setdefault("slug", slug)
     return addon
 
 
 def configure_mosquitto() -> None:
     addon = ensure_mosquitto_available()
+    slug = str(addon.get("slug") or MOSQUITTO_SLUG)
     options = addon.get("options", {})
     if not isinstance(options, dict):
         options = {}
@@ -373,8 +413,8 @@ def configure_mosquitto() -> None:
     merged["keyfile"] = "splitflap-mqtt.key"
     merged["require_certificate"] = False
 
-    supervisor_request("POST", f"/addons/{MOSQUITTO_ADDON}/options", {"options": merged})
-    supervisor_request("POST", f"/addons/{MOSQUITTO_ADDON}/restart")
+    supervisor_request("POST", f"/addons/{slug}/options", {"options": merged})
+    supervisor_request("POST", f"/addons/{slug}/restart")
 
 
 def provision(device_url_raw: str, token: str, broker_host_raw: str) -> dict[str, Any]:
