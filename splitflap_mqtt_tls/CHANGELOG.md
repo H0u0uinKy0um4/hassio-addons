@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.4
+
+- The signing endpoint path can be set in the UI (default `/cert/sign`), for devices whose
+  cert server uses a different route.
+- A 404 from the device now says the URL has no signing endpoint there and points at the
+  host/port printed by `cert serve`, instead of a bare "HTTP 404".
+- Log the URL tried and the device response body; the one-time token is URL-encoded in the
+  query string and never written to the log.
+- DOCS: device URL must include the certificate server's port.
+
 ## 1.0.3
 
 - `/addons` entries without an `installed` flag were dropped, so discovery found no

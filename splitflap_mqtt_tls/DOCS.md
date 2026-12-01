@@ -8,15 +8,18 @@ This add-on provisions Mosquitto TLS certificates using a SplitFlap device's one
 2. On the SplitFlap device, run `cert serve` and note the one-time token.
 3. Open this add-on's web UI.
 4. Enter:
-   - **Device URL**: base URL of the device, for example `http://10.0.1.46`.
+   - **Device URL**: base URL printed by `cert serve`, including its port, for example `http://splitflap.local:81`.
+     The certificate server usually runs on a different port than the device's web UI; if the device logs
+     `Unknown HTTP request`, the URL is pointing at the wrong server.
    - **One-time token**: token shown by `cert serve`.
+   - **Signing path**: leave empty for `/cert/sign`; set it only if the device uses another path.
    - **Broker host**: hostname or IP clients use to reach Mosquitto (must be covered by certificate SANs).
 5. Click **Provision TLS certificate**.
 
 ## What it does
 
 - Generates an EC P-256 private key and CSR locally.
-- POSTs the CSR to `http://<device>:81/cert/sign?token=<token>`.
+- POSTs the CSR to `<device URL><signing path>?token=<token>` (default `http://<device>:81/cert/sign`).
 - Verifies the returned certificate against the returned CA, checks key match, and checks SAN coverage.
 - Writes:
   - `/ssl/splitflap-mqtt.crt` (server cert + CA chain, mode `0644`)

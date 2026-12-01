@@ -10,6 +10,7 @@ import re
 import stat
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from cryptography import x509
@@ -174,14 +175,26 @@ def build_san(host: str) -> x509.GeneralName:
         return x509.DNSName(host)
 
 
-def request_device_cert(device_url: str, token: str, csr_pem: str, hosts: list[str]) -> dict[str, Any]:
-    endpoint = f"{device_url}/cert/sign?token={token}"
+def normalize_sign_path(raw: str) -> str:
+    path = raw.strip() or "/cert/sign"
+    if not path.startswith("/"):
+        path = "/" + path
+    return path
+
+
+def request_device_cert(
+    device_url: str, sign_path: str, token: str, csr_pem: str, hosts: list[str]
+) -> dict[str, Any]:
+    safe_endpoint = f"{device_url}{sign_path}"
+    endpoint = f"{safe_endpoint}?token={quote(token, safe='')}"
     payload = {"csr": csr_pem, "hosts": hosts}
     try:
         resp = requests.post(endpoint, json=payload, timeout=20)
     except requests.RequestException as exc:
         logger.info("Device request failed: %s", sanitize_text(str(exc), [token]))
-        raise ProvisionError("Device is unreachable. Check the device URL and network connectivity.") from exc
+        raise ProvisionError(
+            f"Device is unreachable at {device_url}. Check the device URL (including its port) and network connectivity."
+        ) from exc
 
     if resp.status_code in (401, 403):
         raise ProvisionError("Token is invalid, expired, or already used.")
@@ -194,12 +207,26 @@ def request_device_cert(device_url: str, token: str, csr_pem: str, hosts: list[s
         except Exception:
             detail = resp.text[:200]
         detail = sanitize_text(detail, [token])
-        logger.info("Device returned error status=%s detail=%s", resp.status_code, detail)
+        logger.info(
+            "Device returned error status=%s url=%s detail=%s body=%s",
+            resp.status_code,
+            safe_endpoint,
+            detail,
+            sanitize_text(resp.text[:300], [token]),
+        )
         if "token" in detail.lower() or "expired" in detail.lower() or "used" in detail.lower():
             raise ProvisionError("Token is invalid, expired, or already used.")
         if "san" in detail.lower() or "host" in detail.lower():
             raise ProvisionError("Host mismatch: the device rejected the requested SAN hosts.")
-        raise ProvisionError(f"Device rejected the signing request (HTTP {resp.status_code}).")
+        if resp.status_code == 404:
+            raise ProvisionError(
+                f"The device at {device_url} has no signing endpoint at {sign_path}. "
+                "Check the URL printed by `cert serve` on the device and use its exact host, "
+                "port and path (the cert server is often on a different port than the device UI)."
+            )
+        raise ProvisionError(
+            f"Device rejected the signing request (HTTP {resp.status_code}) at {safe_endpoint}."
+        )
 
     try:
         data = resp.json()
@@ -438,9 +465,12 @@ def configure_mosquitto() -> None:
     supervisor_request("POST", f"/addons/{slug}/restart")
 
 
-def provision(device_url_raw: str, token: str, broker_host_raw: str) -> dict[str, Any]:
+def provision(
+    device_url_raw: str, token: str, broker_host_raw: str, sign_path_raw: str = "/cert/sign"
+) -> dict[str, Any]:
     device_url = normalize_device_url(device_url_raw)
     broker_host = normalize_broker_host(broker_host_raw)
+    sign_path = normalize_sign_path(sign_path_raw)
     token = token.strip()
     if not token:
         raise ProvisionError("One-time token is required.")
@@ -459,7 +489,7 @@ def provision(device_url_raw: str, token: str, broker_host_raw: str) -> dict[str
         ).decode("utf-8", errors="ignore")
     )
 
-    data = request_device_cert(device_url, token, csr_pem, [broker_host])
+    data = request_device_cert(device_url, sign_path, token, csr_pem, [broker_host])
 
     cert_pem = data.get("cert")
     ca_pem = data.get("ca")
@@ -522,11 +552,15 @@ INDEX_HTML = """<!doctype html>
     <form id="form">
       <label for="device_url">Device URL</label>
       <input id="device_url" name="device_url" type="text" placeholder="http://splitflap.local:81" required autocomplete="off">
-      <div class="hint">The device base URL, for example <code>http://10.0.1.46</code>.</div>
+      <div class="hint">The base URL printed by <code>cert serve</code>, including its port, for example <code>http://splitflap.local:81</code>. The certificate server is usually not on the same port as the device web UI.</div>
 
       <label for="token">One-time token</label>
       <input id="token" name="token" type="password" placeholder="XXXX-XXXX" required autocomplete="off">
       <div class="hint">Shown by <code>cert serve</code> on the device. It is masked and never logged.</div>
+
+      <label for="sign_path">Signing path</label>
+      <input id="sign_path" name="sign_path" type="text" placeholder="/cert/sign" autocomplete="off">
+      <div class="hint">Leave empty for <code>/cert/sign</code>. Change it if the device reports "unknown request" for that path.</div>
 
       <label for="broker_host">Broker host</label>
       <input id="broker_host" name="broker_host" type="text" placeholder="homeassistant.local" required autocomplete="off">
@@ -552,6 +586,7 @@ INDEX_HTML = """<!doctype html>
           device_url: document.getElementById('device_url').value,
           token: document.getElementById('token').value,
           broker_host: document.getElementById('broker_host').value,
+          sign_path: document.getElementById('sign_path').value,
         };
         const resp = await fetch('provision', {
           method: 'POST',
@@ -599,10 +634,11 @@ def provision_route() -> tuple[dict[str, Any], int]:
     device_url = str(payload.get("device_url") or "")
     token = str(payload.get("token") or "")
     broker_host = str(payload.get("broker_host") or "")
+    sign_path = str(payload.get("sign_path") or "/cert/sign")
     register_secrets(token)
 
     try:
-        result = provision(device_url, token, broker_host)
+        result = provision(device_url, token, broker_host, sign_path)
         return result, 200
     except ProvisionError as exc:
         msg = sanitize_text(str(exc), [token])
