@@ -8,9 +8,9 @@ This add-on provisions Mosquitto TLS certificates using a SplitFlap device's one
 2. On the SplitFlap device, run `cert serve` and note the one-time token.
 3. Open this add-on's web UI.
 4. Enter:
-   - **Device URL**: base URL printed by `cert serve`, including its port, for example `http://splitflap.local:81`.
-     The certificate server usually runs on a different port than the device's web UI; if the device logs
-     `Unknown HTTP request`, the URL is pointing at the wrong server.
+   - **Device URL**: base URL printed by `cert serve`, for example `http://splitflap.local:81`.
+     The certificate server runs on port 81 while the device web UI uses port 80; if the port is
+     omitted, port 81 is tried automatically when the UI rejects the request.
    - **One-time token**: token shown by `cert serve`.
    - **Signing path**: leave empty for `/cert/sign`; set it only if the device uses another path.
    - **Broker host**: hostname or IP clients use to reach Mosquitto (must be covered by certificate SANs).

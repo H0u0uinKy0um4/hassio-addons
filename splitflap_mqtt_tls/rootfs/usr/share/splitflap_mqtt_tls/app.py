@@ -10,7 +10,7 @@ import re
 import stat
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 from cryptography import x509
@@ -182,19 +182,42 @@ def normalize_sign_path(raw: str) -> str:
     return path
 
 
+def device_candidates(device_url: str) -> list[str]:
+    """URLs to try for the device API, in order.
+
+    The SplitFlap cert server listens on port 81 while the device web UI uses
+    port 80, so a URL without an explicit port is retried on 81.
+    """
+    candidates = [device_url]
+    parsed = urlsplit(device_url)
+    if parsed.port is None and parsed.hostname:
+        candidates.append(f"{parsed.scheme}://{parsed.hostname}:81")
+    return candidates
+
+
 def request_device_cert(
     device_url: str, sign_path: str, token: str, csr_pem: str, hosts: list[str]
 ) -> dict[str, Any]:
-    safe_endpoint = f"{device_url}{sign_path}"
-    endpoint = f"{safe_endpoint}?token={quote(token, safe='')}"
     payload = {"csr": csr_pem, "hosts": hosts}
-    try:
-        resp = requests.post(endpoint, json=payload, timeout=20)
-    except requests.RequestException as exc:
-        logger.info("Device request failed: %s", sanitize_text(str(exc), [token]))
-        raise ProvisionError(
-            f"Device is unreachable at {device_url}. Check the device URL (including its port) and network connectivity."
-        ) from exc
+    token_query = quote(token, safe="")
+    candidates = device_candidates(device_url)
+    safe_endpoint = f"{device_url}{sign_path}"
+    resp: requests.Response | None = None
+    for index, base in enumerate(candidates):
+        safe_endpoint = f"{base}{sign_path}"
+        endpoint = f"{safe_endpoint}?token={token_query}"
+        try:
+            resp = requests.post(endpoint, json=payload, timeout=20)
+        except requests.RequestException as exc:
+            logger.info("Device request failed: %s", sanitize_text(str(exc), [token]))
+            raise ProvisionError(
+                f"Device is unreachable at {base}. Check the device URL (including its port) and network connectivity."
+            ) from exc
+        if resp.status_code == 404 and index + 1 < len(candidates):
+            logger.info("No signing endpoint at %s, trying %s", safe_endpoint, candidates[index + 1])
+            continue
+        break
+    assert resp is not None
 
     if resp.status_code in (401, 403):
         raise ProvisionError("Token is invalid, expired, or already used.")
@@ -219,10 +242,10 @@ def request_device_cert(
         if "san" in detail.lower() or "host" in detail.lower():
             raise ProvisionError("Host mismatch: the device rejected the requested SAN hosts.")
         if resp.status_code == 404:
+            tried = ", ".join(f"{base}{sign_path}" for base in candidates)
             raise ProvisionError(
-                f"The device at {device_url} has no signing endpoint at {sign_path}. "
-                "Check the URL printed by `cert serve` on the device and use its exact host, "
-                "port and path (the cert server is often on a different port than the device UI)."
+                f"The device has no signing endpoint at {tried}. "
+                "Check the URL printed by `cert serve` on the device and use its exact host, port and path."
             )
         raise ProvisionError(
             f"Device rejected the signing request (HTTP {resp.status_code}) at {safe_endpoint}."
@@ -552,7 +575,7 @@ INDEX_HTML = """<!doctype html>
     <form id="form">
       <label for="device_url">Device URL</label>
       <input id="device_url" name="device_url" type="text" placeholder="http://splitflap.local:81" required autocomplete="off">
-      <div class="hint">The base URL printed by <code>cert serve</code>, including its port, for example <code>http://splitflap.local:81</code>. The certificate server is usually not on the same port as the device web UI.</div>
+      <div class="hint">The base URL printed by <code>cert serve</code>, for example <code>http://splitflap.local:81</code>. If you leave the port out, port 81 (the certificate server) is tried automatically after the web UI rejects the request.</div>
 
       <label for="token">One-time token</label>
       <input id="token" name="token" type="password" placeholder="XXXX-XXXX" required autocomplete="off">

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- A device URL without an explicit port is retried on port 81, where the SplitFlap cert
+  server listens, instead of failing against the web UI on port 80.
+- The 404 error lists every URL that was tried.
+
 ## 1.0.4
 
 - The signing endpoint path can be set in the UI (default `/cert/sign`), for devices whose
