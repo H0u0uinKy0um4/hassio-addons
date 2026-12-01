@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+
+- `/addons` entries without an `installed` flag were dropped, so discovery found no
+  add-ons at all. Only an explicit `installed: false` is excluded now, and a list shape is
+  handled too.
+- Fall back to probing `core_mosquitto` when the list yields no match.
+- Log the installed add-on slugs reported by the Supervisor.
+
 ## 1.0.2
 
 - Discover the installed Mosquitto broker slug through `/addons` instead of assuming

@@ -355,15 +355,30 @@ def supervisor_request(method: str, path: str, payload: dict[str, Any] | None = 
 
 
 def installed_addons() -> list[dict[str, Any]]:
-    """Return the installed add-ons as reported by the Supervisor."""
+    """Return the installed add-ons as reported by the Supervisor.
+
+    `/addons` only lists installed add-ons, but the entries do not always
+    carry an `installed` flag, so only an explicit false is excluded.
+    """
     data = supervisor_request("GET", "/addons")
     body = data.get("data")
-    if not isinstance(body, dict):
+    if isinstance(body, dict):
+        addons = body.get("addons")
+    elif isinstance(body, list):
+        addons = body
+    else:
+        logger.info("Unexpected /addons response: %s", str(data)[:300])
         return []
-    addons = body.get("addons")
     if not isinstance(addons, list):
+        logger.info("Unexpected /addons response: %s", str(data)[:300])
         return []
-    return [addon for addon in addons if isinstance(addon, dict) and addon.get("installed")]
+    found = [addon for addon in addons if isinstance(addon, dict) and addon.get("installed") is not False]
+    logger.info(
+        "Supervisor reports %d installed add-on(s): %s",
+        len(found),
+        ", ".join(str(addon.get("slug")) for addon in found[:20]) or "none",
+    )
+    return found
 
 
 def find_mosquitto_slug() -> str:
@@ -384,9 +399,15 @@ def find_mosquitto_slug() -> str:
             if slug:
                 logger.info("Using Mosquitto add-on slug=%s", slug)
                 return slug
-    raise ProvisionError(
-        "Mosquitto broker add-on is not installed. Install it from the add-on store, start it, then try again."
-    )
+    # Nothing matched in the list: fall back to probing the official slug.
+    try:
+        supervisor_request("GET", f"/addons/{MOSQUITTO_SLUG}/info")
+    except ProvisionError:
+        raise ProvisionError(
+            "Mosquitto broker add-on is not installed. Install it from the add-on store, "
+            "start it, then try again."
+        ) from None
+    return MOSQUITTO_SLUG
 
 
 def ensure_mosquitto_available() -> dict[str, Any]:
