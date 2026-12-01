@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 import logging
 import os
 import re
@@ -20,7 +19,7 @@ from cryptography.x509.oid import ExtensionOID, NameOID
 from flask import Flask, Response, request
 
 SUPERVISOR_URL = "http://supervisor"
-SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+S6_CONTAINER_ENV = Path("/run/s6/container_environment")
 SSL_CERT_PATH = Path("/ssl/splitflap-mqtt.crt")
 SSL_KEY_PATH = Path("/ssl/splitflap-mqtt.key")
 MOSQUITTO_ADDON = "core_mosquitto"
@@ -94,6 +93,27 @@ def register_secrets(*values: str | None) -> None:
     for value in values:
         if value and value not in secret_filter.secrets:
             secret_filter.secrets.append(value)
+
+
+def supervisor_token() -> str:
+    """Return the Supervisor API token provided by Home Assistant.
+
+    The token is injected as an environment variable, but when the process is
+    started by s6-overlay the container environment lives in
+    /run/s6/container_environment instead (see `with-contenv` in run.sh), so
+    both places are checked.
+    """
+    for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+        token = os.environ.get(name, "").strip()
+        if token:
+            return token
+        try:
+            token = (S6_CONTAINER_ENV / name).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if token:
+            return token
+    return ""
 
 
 def normalize_device_url(raw: str) -> str:
@@ -290,10 +310,14 @@ def write_ssl_files(cert_pem: str, ca_pem: str, key: ec.EllipticCurvePrivateKey)
 
 
 def supervisor_request(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    if not SUPERVISOR_TOKEN:
-        raise ProvisionError("Supervisor token is not available.")
+    token = supervisor_token()
+    if not token:
+        raise ProvisionError(
+            "Supervisor API is not reachable: no Supervisor token. "
+            "Start this add-on from Home Assistant (Settings > Add-ons), not with docker run."
+        )
     url = f"{SUPERVISOR_URL}{path}"
-    headers = {"Authorization": f"Bearer {SUPERVISOR_TOKEN}"}
+    headers = {"Authorization": f"Bearer {token}"}
     try:
         resp = requests.request(method, url, headers=headers, json=payload, timeout=30)
     except requests.RequestException as exc:
@@ -531,5 +555,13 @@ def provision_route() -> tuple[dict[str, Any], int]:
 
 if __name__ == "__main__":
     from waitress import serve
+
+    if supervisor_token():
+        logger.info("Supervisor token available.")
+    else:
+        logger.warning(
+            "No Supervisor token found. Start this add-on from Home Assistant, "
+            "provisioning will fail otherwise."
+        )
 
     serve(app, host="0.0.0.0", port=LISTEN_PORT)
