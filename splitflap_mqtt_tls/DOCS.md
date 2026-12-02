@@ -12,7 +12,8 @@ shown in the UI, or written to logs.
 - Home Assistant OS with the **Mosquitto broker** add-on (`core_mosquitto`) installed.
   The add-on targets the 2026.x+ Mosquitto options schema (`certfile`, `keyfile`,
   `require_certificate`).
-- A SplitFlap master running firmware with `MASTER_MQTT_COMPAT 3` or newer.
+- A SplitFlap master running firmware `1.3.0.0` or newer (`MASTER_MQTT_COMPAT 3`).
+  The shared-CA `ca` commands (`ca set`, `ca show`, `ca reset`) arrived in `1.3.0.0`.
 - The broker DNS/mDNS name and IPv4 address that devices use to reach Mosquitto.
 
 ## Usage
