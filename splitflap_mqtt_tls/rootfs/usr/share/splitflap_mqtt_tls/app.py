@@ -195,6 +195,39 @@ def device_candidates(device_url: str) -> list[str]:
     return candidates
 
 
+def device_error_detail(resp: requests.Response, token: str) -> str:
+    """Return the device's own error text, with the token masked."""
+    detail = ""
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            detail = str(body.get("error") or body.get("message") or "")
+        elif isinstance(body, str):
+            detail = body
+    except Exception:
+        detail = resp.text[:200]
+    return sanitize_text(detail, [token])
+
+
+def is_host_mismatch(detail: str) -> bool:
+    lowered = detail.lower()
+    return "san" in lowered or "mqtt host" in lowered or "host mismatch" in lowered
+
+
+def required_sans(detail: str, existing: list[str]) -> list[str]:
+    """Hosts named by the device that the CSR must cover but does not yet."""
+    found: list[str] = []
+    for match in re.finditer(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", detail):
+        found.append(match.group(0))
+    for match in re.finditer(r"mqtt host\s+([^\s,;)\]]+)", detail, re.IGNORECASE):
+        found.append(match.group(1).strip("'\""))
+    extra: list[str] = []
+    for host in found:
+        if host not in existing and host not in extra:
+            extra.append(host)
+    return extra
+
+
 def request_device_cert(
     device_url: str, sign_path: str, token: str, csr_pem: str, hosts: list[str]
 ) -> dict[str, Any]:
@@ -219,17 +252,8 @@ def request_device_cert(
         break
     assert resp is not None
 
-    if resp.status_code in (401, 403):
-        raise ProvisionError("Token is invalid, expired, or already used.")
+    detail = device_error_detail(resp, token)
     if resp.status_code >= 400:
-        detail = ""
-        try:
-            body = resp.json()
-            if isinstance(body, dict):
-                detail = str(body.get("error") or body.get("message") or "")
-        except Exception:
-            detail = resp.text[:200]
-        detail = sanitize_text(detail, [token])
         logger.info(
             "Device returned error status=%s url=%s detail=%s body=%s",
             resp.status_code,
@@ -237,10 +261,36 @@ def request_device_cert(
             detail,
             sanitize_text(resp.text[:300], [token]),
         )
+
+    # The device refuses CSRs whose SANs miss its configured MQTT host; it
+    # names that host in the error, so request it and try once more.
+    if resp.status_code >= 400 and is_host_mismatch(detail):
+        extra = required_sans(detail, hosts)
+        if extra:
+            logger.info("Device requires SANs for %s, retrying with them", ", ".join(extra))
+            merged = hosts + extra
+            try:
+                resp = requests.post(
+                    f"{safe_endpoint}?token={token_query}", json={"csr": csr_pem, "hosts": merged}, timeout=20
+                )
+            except requests.RequestException as exc:
+                logger.info("Device request failed: %s", sanitize_text(str(exc), [token]))
+                raise ProvisionError(
+                    f"Device is unreachable at {safe_endpoint}. Check the device URL and network connectivity."
+                ) from exc
+            detail = device_error_detail(resp, token)
+            if resp.status_code >= 400:
+                logger.info(
+                    "Device returned error status=%s url=%s detail=%s", resp.status_code, safe_endpoint, detail
+                )
+
+    if resp.status_code in (401, 403):
+        raise ProvisionError("Token is invalid, expired, or already used.")
+    if resp.status_code >= 400:
         if "token" in detail.lower() or "expired" in detail.lower() or "used" in detail.lower():
             raise ProvisionError("Token is invalid, expired, or already used.")
-        if "san" in detail.lower() or "host" in detail.lower():
-            raise ProvisionError("Host mismatch: the device rejected the requested SAN hosts.")
+        if is_host_mismatch(detail):
+            raise ProvisionError(f"Host mismatch: {detail or 'the device rejected the requested SAN hosts.'}")
         if resp.status_code == 404:
             tried = ", ".join(f"{base}{sign_path}" for base in candidates)
             raise ProvisionError(
