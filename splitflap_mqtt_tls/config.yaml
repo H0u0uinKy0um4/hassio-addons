@@ -1,7 +1,7 @@
 name: SplitFlap MQTT TLS
-version: "1.0.5"
+version: "1.0.0"
 slug: splitflap_mqtt_tls
-description: Provision Mosquitto TLS certificates from a SplitFlap device
+description: Shared-CA TLS provisioning for Mosquitto and SplitFlap masters
 url: https://github.com/H0u0uinKy0um4/hassio-addons/tree/main/splitflap_mqtt_tls
 arch:
   - aarch64

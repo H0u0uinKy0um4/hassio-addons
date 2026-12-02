@@ -4,4 +4,5 @@ Home Assistant add-ons for SplitFlap MQTT TLS provisioning.
 
 ## Add-ons
 
-- **[splitflap_mqtt_tls](splitflap_mqtt_tls/)** - Provision Mosquitto TLS certificates from a SplitFlap device over the local network.
+- **[splitflap_mqtt_tls](splitflap_mqtt_tls/)** - Own a shared CA, issue the Mosquitto
+  broker certificate, and show the public CA for USB installation on SplitFlap masters.

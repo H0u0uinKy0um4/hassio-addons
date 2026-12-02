@@ -1,48 +1,30 @@
 # Changelog
 
-## 1.0.5
-
-- A device URL without an explicit port is retried on port 81, where the SplitFlap cert
-  server listens, instead of failing against the web UI on port 80.
-- The 404 error lists every URL that was tried.
-
-## 1.0.4
-
-- The signing endpoint path can be set in the UI (default `/cert/sign`), for devices whose
-  cert server uses a different route.
-- A 404 from the device now says the URL has no signing endpoint there and points at the
-  host/port printed by `cert serve`, instead of a bare "HTTP 404".
-- Log the URL tried and the device response body; the one-time token is URL-encoded in the
-  query string and never written to the log.
-- DOCS: device URL must include the certificate server's port.
-
-## 1.0.3
-
-- `/addons` entries without an `installed` flag were dropped, so discovery found no
-  add-ons at all. Only an explicit `installed: false` is excluded now, and a list shape is
-  handled too.
-- Fall back to probing `core_mosquitto` when the list yields no match.
-- Log the installed add-on slugs reported by the Supervisor.
-
-## 1.0.2
-
-- Discover the installed Mosquitto broker slug through `/addons` instead of assuming
-  `core_mosquitto`, so add-ons installed from other repositories are found.
-- Stop treating a missing `installed` flag in `/addons/<slug>/info` as "not installed".
-- Log Supervisor error bodies to make API failures diagnosable.
-
-## 1.0.1
-
-- Fix "Supervisor token is not available": `run.sh` now starts through `with-contenv` so
-  s6-overlay exposes `SUPERVISOR_TOKEN`, and the token is also read from
-  `/run/s6/container_environment` as a fallback.
-- Remove the `supervisor_token` option; the token is injected by the Supervisor and never
-  needs to be entered by the user.
-- `init: false` again, as required for the S6 overlay based images.
-- Log whether the Supervisor token was found at startup.
-
 ## 1.0.0
 
-- Initial release.
-- Ingress UI for SplitFlap device certificate signing.
-- Writes Mosquitto TLS cert/key to `/ssl` and configures `core_mosquitto`.
+Shared-CA provisioning v1. This replaces the earlier device-generated CSR/token
+implementation.
+
+- Generate and persist one ECDSA P-256 CA at `/ssl/splitflap/ca.key` (mode `0600`).
+  The CA private key is never sent to a device, shown in the UI, or logged.
+- Generate the Mosquitto key at `/ssl/splitflap/broker.key` (mode `0600`) and a broker
+  certificate signed by the CA, with SANs for both the DNS/mDNS name and the IPv4
+  address.
+- Write `/ssl/splitflap/broker.crt` (server certificate + CA chain, mode `0644`) and
+  `/ssl/splitflap/ca.crt` (public CA, mode `0644`).
+- Show the public CA PEM in the ingress UI with a copy button and the `ca set` USB
+  instructions.
+- Configure only the dedicated TLS listener on `8883` through the Supervisor options
+  API, leaving `1883`, users, ACLs, and unrelated options untouched.
+- Refuse to overwrite an existing certificate already used on `8883`.
+- Validate CA/broker key pairing and merged options before POSTing options and
+  restarting `core_mosquitto`.
+- Report plain errors for missing CA key, cert/key mismatch, port conflict, Supervisor
+  option/restart failure, and CA rotation without re-pasting.
+- Reuse existing material on re-run; reissue the broker certificate without changing
+  the CA, or rotate the CA with explicit confirmation.
+
+### Earlier CSR/token implementation (superseded)
+
+The 1.0.0–1.0.5 line asked a device to sign a broker CSR through a one-time token.
+That contract was replaced by the shared-CA design above.
